@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "project_id": null,
+  "start_on_boot": false,
+  "adapter": "off",
+  "switch_active_low": true,
+  "led_active_low": false,
+  "blink_hz": 1.0
+}

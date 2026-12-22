@@ -1,10 +1,16 @@
 import { FormEvent, useEffect, useState } from "react";
 
 import { api } from "../api";
-import type { ModelImportRecord, ModelRecord } from "../types";
+import type { ModelImportRecord, ModelRecord, OnnxInspection } from "../types";
+
+type InspectedModel = ModelRecord & {
+  task?: string;
+  version?: string;
+  countable?: boolean;
+};
 
 interface ModelsProps {
-  models: ModelRecord[];
+  models: InspectedModel[];
   onModelRegistered: (model?: ModelRecord) => void | Promise<void>;
 }
 
@@ -26,8 +32,56 @@ export function Models({ models, onModelRegistered }: ModelsProps) {
   const [iou, setIou] = useState(0.45);
   const [error, setError] = useState<string | null>(null);
   const [registering, setRegistering] = useState(false);
+  const [deploymentFile, setDeploymentFile] = useState<File | null>(null);
   const [onnxModel, setOnnxModel] = useState<File | null>(null);
   const [onnxMetadata, setOnnxMetadata] = useState<File | null>(null);
+  const [editMetadata, setEditMetadata] = useState(false);
+  const [draftMetadata, setDraftMetadata] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [inspection, setInspection] = useState<OnnxInspection | null>(null);
+  useEffect(() => {
+    setInspection(null);
+  }, [onnxModel, onnxMetadata, editMetadata, draftMetadata]);
+
+  const checkOnnx = async () => {
+    if (!onnxModel) return;
+    setChecking(true);
+    setInspection(null);
+    setError(null);
+    try {
+      let sidecar = onnxMetadata ?? undefined;
+      if (editMetadata) {
+        sidecar = draftMetadata?.trim() ? new File([draftMetadata], "edited.json") : undefined;
+      }
+      setInspection(await api.inspectOnnx(onnxModel, sidecar));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "ONNX inspection failed.");
+    } finally {
+      setChecking(false);
+    }
+  };
+  useEffect(() => {
+    if (!editMetadata) return;
+    let current = true;
+    setDraftMetadata(null);
+    if (!onnxMetadata) {
+      setDraftMetadata("");
+    } else if (onnxMetadata.size > 1048576) {
+      setError("Choose a metadata file under 1 MiB for the editor.");
+    } else {
+      void onnxMetadata
+        .text()
+        .then((text) => {
+          if (current) setDraftMetadata(text);
+        })
+        .catch(() => {
+          if (current) setError("The local metadata file could not be read.");
+        });
+    }
+    return () => {
+      current = false;
+    };
+  }, [editMetadata, onnxMetadata]);
 
   useEffect(() => {
     if (!record || !pendingStatuses.has(record.status)) return;
@@ -107,15 +161,32 @@ export function Models({ models, onModelRegistered }: ModelsProps) {
 
   const registerOnnx = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!onnxModel?.size || !onnxMetadata?.size) {
+    const form = event.currentTarget;
+    if (
+      !onnxModel?.size ||
+      (editMetadata ? !draftMetadata?.trim() : !onnxMetadata?.size)
+    ) {
       setError("Choose both an ONNX model and its JSON metadata.");
       return;
     }
     setRegistering(true);
     setError(null);
     try {
-      await onModelRegistered(await api.registerModel(onnxModel, onnxMetadata));
-      event.currentTarget.reset();
+      let metadata = onnxMetadata;
+      if (editMetadata && draftMetadata !== null) {
+        const value: unknown = JSON.parse(draftMetadata);
+        if (!value || Array.isArray(value) || typeof value !== "object")
+          throw new Error("Metadata must be a JSON object.");
+        metadata = new File([draftMetadata], "reviewed-metadata.json", {
+          type: "application/json",
+        });
+      }
+      if (!metadata)
+        throw new Error("Choose a metadata file or enter its JSON.");
+      await onModelRegistered(await api.registerModel(onnxModel, metadata));
+      setEditMetadata(false);
+      setDraftMetadata(null);
+      form.reset();
       setOnnxModel(null);
       setOnnxMetadata(null);
     } catch (reason) {
@@ -298,13 +369,69 @@ export function Models({ models, onModelRegistered }: ModelsProps) {
 
         <div className="models-side">
           <article className="panel model-import-card">
-            <p className="panel-kicker">Existing workflow</p>
+            <h3>Import ReefVision deployment</h3>
+            <p>
+              Use a trusted deployment ZIP. Import verifies file checksums
+              and runs an ONNX test frame with your account permissions.
+              Choose the registered model in a project to use it.
+            </p>
+            <form
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!deploymentFile) return;
+                const form = event.currentTarget;
+                setRegistering(true);
+                setError(null);
+                try {
+                  await onModelRegistered(
+                    await api.importDeployment(deploymentFile),
+                  );
+                  setDeploymentFile(null);
+                  form.reset();
+                } catch (reason) {
+                  setError(
+                    reason instanceof Error
+                      ? reason.message
+                      : "Deployment import failed.",
+                  );
+                } finally {
+                  setRegistering(false);
+                }
+              }}
+            >
+              <label>
+                Deployment ZIP
+                <input
+                  name="deployment"
+                  type="file"
+                  accept=".zip"
+                  onChange={(event) =>
+                    setDeploymentFile(event.target.files?.[0] ?? null)
+                  }
+                />
+              </label>
+              <button
+                className="secondary"
+                disabled={!deploymentFile || registering}
+              >
+                Register deployment
+              </button>
+            </form>
+          </article>
+          <article className="panel model-import-card">
+            <p className="panel-kicker">ONNX Runtime</p>
             <h3>Register ONNX directly</h3>
+            <p className="card-note">
+              Choose a trusted ONNX graph and its metadata JSON. Registration
+              checks the input shape, output types and class order, then runs a
+              test frame.
+            </p>
             <form onSubmit={(event) => void registerOnnx(event)}>
               <label>
                 <span>ONNX model</span>
                 <input
                   name="onnx-model"
+                  disabled={checking || registering}
                   type="file"
                   accept=".onnx"
                   onChange={(event) =>
@@ -316,6 +443,7 @@ export function Models({ models, onModelRegistered }: ModelsProps) {
                 <span>Model metadata</span>
                 <input
                   name="onnx-metadata"
+                  disabled={checking || registering}
                   type="file"
                   accept=".json"
                   onChange={(event) =>
@@ -323,9 +451,65 @@ export function Models({ models, onModelRegistered }: ModelsProps) {
                   }
                 />
               </label>
+              <label className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={editMetadata}
+                  disabled={checking || registering}
+                  onChange={(event) => setEditMetadata(event.target.checked)}
+                />
+                Edit a local metadata copy
+              </label>
+              {editMetadata && (
+                <label>
+                  <span>Model metadata JSON</span>
+                  <textarea
+                    rows={12}
+                    spellCheck={false}
+                    value={draftMetadata ?? ""}
+                    disabled={checking || registering || draftMetadata === null}
+                    maxLength={1048576}
+                    onChange={(event) => setDraftMetadata(event.target.value)}
+                  />
+                  <small>
+                    Review the model name, ordered classes, input dimensions,
+                    preprocessing and outputs before registration.
+                  </small>
+                </label>
+              )}
               <button
                 className="secondary"
-                disabled={registering}
+                disabled={!onnxModel || checking || registering || (editMetadata && draftMetadata === null)}
+                type="button"
+                onClick={() => void checkOnnx()}
+              >
+                {checking ? "Checking compatibility…" : "Check compatibility"}
+              </button>
+              {inspection && (
+                <section aria-label="ONNX compatibility">
+                  <h4>{inspection.ready ? "Ready for CPU registration" : "Compatibility review"}</h4>
+                  <p>{inspection.diagnostic}</p>
+                  <dl>
+                    {inspection.adapter && <>
+                      <dt>Declared adapter and task</dt>
+                      <dd>{inspection.adapter} · {inspection.tasks.join(", ")}</dd>
+                    </>}
+                    <dt>Graph inputs</dt>
+                    {inspection.inputs.map(n => <dd key={n.name}>
+                      {n.name} · {n.type} · {n.shape.map(d => d ?? "?").join(" × ")}
+                    </dd>)}
+                    <dt>Graph outputs</dt>
+                    {inspection.outputs.map(n => <dd key={n.name}>
+                      {n.name} · {n.type} · {n.shape.map(d => d ?? "?").join(" × ")}
+                    </dd>)}
+                    <dt>Installed execution providers</dt>
+                    <dd>{inspection.available_providers.join(", ")}</dd>
+                  </dl>
+                </section>
+              )}
+              <button
+                className="secondary"
+                disabled={registering || checking}
                 type="submit"
               >
                 {registering ? "Validating…" : "Register ONNX"}
@@ -340,7 +524,64 @@ export function Models({ models, onModelRegistered }: ModelsProps) {
                 {models.map((model) => (
                   <li key={model.id}>
                     <div>
-                      <strong>{model.name}</strong>
+                      <strong>
+                        {model.name} · v{model.version ?? "1"}
+                      </strong>
+                      <span>
+                        {(model.task ?? "detection").replaceAll("_", " ")}
+                      </span>
+                      {model.countable === false && (
+                        <span>
+                          Class-count logging unavailable for this task.
+                        </span>
+                      )}
+                      <details>
+                        <summary>Model details</summary>
+                        <dl>
+                          <dt>Classes in model order</dt>
+                          <dd>
+                            {Object.entries(model.classes)
+                              .sort(([a], [b]) => Number(a) - Number(b))
+                              .map(([, name]) => name)
+                              .join(", ")}
+                          </dd>
+                          {model.deployment && (
+                            <>
+                              <dt>Deployment</dt>
+                              <dd>
+                                {model.deployment.id} ·{" "}
+                                {model.deployment.version}
+                              </dd>
+                              <dt>Inference profile</dt>
+                              <dd>
+                                {model.deployment.metadata.tiling.profile}
+                              </dd>
+                            </>
+                          )}
+                          {model.anatomy && (
+                            <>
+                              <dt>ReefPose anatomy</dt>
+                              <dd style={{overflowWrap:"anywhere"}}>{model.anatomy.name} · revision {model.anatomy.revision} · {model.anatomy.schema_id}</dd>
+                              <dt>Landmarks in model order</dt>
+                              <dd style={{overflowWrap:"anywhere"}}>{model.anatomy.landmarks.map((p,i)=>(
+                                <div key={p.landmark_id}>{i+1}. {p.name} · {p.landmark_id}</div>
+                              ))}</dd>
+                              <dt>Skeleton by landmark ID</dt>
+                              <dd style={{overflowWrap:"anywhere"}}>{model.anatomy.skeleton.map(e=>e.source_id+" → "+e.target_id).join(", ") || "No edges defined"}</dd>
+                              <dt>Inference</dt>
+                              <dd>One animal per frame. Local tracks are estimates. Coordinates and distances use source pixels.</dd>
+                            </>
+                          )}
+                          <dt>Registration provider</dt>
+                          <dd>{model.provider}</dd>
+                          <dt>Model SHA-256</dt>
+                          <dd style={{ overflowWrap: "anywhere" }}>
+                            {model.model_sha256}
+                          </dd>
+                          <dt>Confidence threshold</dt>
+                          <dd>{model.confidence_threshold}</dd>
+                        </dl>
+                      </details>
                       <span>
                         {model.source_format === "ultralytics_pt"
                           ? "Converted .pt + ONNX"

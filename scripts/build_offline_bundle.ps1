@@ -61,7 +61,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "source archive failed with exit code $LASTEXITCODE" }
     $bundleMetadata = [ordered]@{
         product = "ReefVision-Edge"
-        version = "0.1.0"
+        version = (Get-Content -Raw -LiteralPath (Join-Path $repoRoot "packaging/windows/launcher/tauri.conf.json") | ConvertFrom-Json).version
         commit = (& git rev-parse HEAD).Trim()
         runtime_profile = $RuntimeProfile
         platform = "windows-x64"

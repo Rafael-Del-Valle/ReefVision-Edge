@@ -263,7 +263,6 @@ export function Monitor({
     <section className="view" aria-labelledby="monitor-title">
       <div className="view-heading">
         <div>
-          <p className="eyebrow">Jarvis · offline field station</p>
           <h2 id="monitor-title">Field monitor</h2>
           <p>
             Preview Windows sources, run local inference, and record each
@@ -612,7 +611,7 @@ export function Monitor({
                   void act("camera", () => onCamera(selectedCamera));
               }}
             >
-              <h4>Windows capture device</h4>
+              <h4>Local capture device</h4>
               <label>
                 <span>Camera device</span>
                 <select
@@ -626,7 +625,7 @@ export function Monitor({
                       </option>
                     ))
                   ) : (
-                    <option value="">No camera connected</option>
+                    <option value="">No capture device listed</option>
                   )}
                 </select>
               </label>

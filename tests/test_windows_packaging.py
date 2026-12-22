@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = ROOT / "packaging" / "windows"
-VERIFIED_BUNDLE = ROOT / ".artifacts" / "reefvision-edge-offline-v0.1-bdc9d87"
 
 
 LAUNCHER = WINDOWS / "launcher"
@@ -19,8 +18,8 @@ def test_launcher_has_distinct_release_identity_and_no_dev_server() -> None:
     config = json.loads((LAUNCHER / "tauri.conf.json").read_text(encoding="utf-8"))
 
     assert config["productName"] == "ReefVision-Edge"
-    assert config["version"] == "0.1.0"
-    assert config["identifier"] == "org.reefvision.edge.desktop"
+    assert config["version"] == "1.1.8"
+    assert config["identifier"] == "org.reefvision.edge.desktop.v02"
     assert config["identifier"] != "org.reefvision.desktop"
     assert "devUrl" not in config["build"]
     assert config["build"]["frontendDist"] == "../launcher-dist"
@@ -36,7 +35,7 @@ def test_backend_entry_executes_the_verified_application_cli() -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.strip() == "reefvision-edge 0.1.0"
+    assert completed.stdout.strip() == "reefvision-edge 1.1.8"
 
     rejected = subprocess.run(
         [
@@ -58,7 +57,7 @@ def test_backend_entry_executes_the_verified_application_cli() -> None:
         timeout=5,
     )
     assert rejected.returncode != 0
-    assert "only accepts --host 127.0.0.1" in rejected.stderr
+    assert "TLS certificate and private key" in rejected.stderr
 
     diagnostics = subprocess.run(
         [sys.executable, str(WINDOWS / "backend_entry.py"), "--runtime-diagnostics"],
@@ -70,6 +69,9 @@ def test_backend_entry_executes_the_verified_application_cli() -> None:
     assert diagnostics.returncode == 0, diagnostics.stderr
     payload = json.loads(diagnostics.stdout)
     assert "CPUExecutionProvider" in payload["available_providers"]
+    assert payload["openpyxl_version"]
+    assert payload["mqtt_callback_api"] == "VERSION2"
+    assert payload["mqtt_version"] and payload["openssl_version"]
     assert payload["onnxruntime_version"]
     assert payload["nvidia_runtime_preload"] in {"loaded", "unavailable", "failed"}
 
@@ -124,8 +126,22 @@ def test_runtime_bundle_profiles_resolve_exact_hashed_dependencies() -> None:
     assert "nvidia-cuda-runtime==13.4.92" in cuda["requirements"]
 
 
-def test_verified_application_wheel_contains_dashboard_assets() -> None:
-    wheels = list((VERIFIED_BUNDLE / "app").glob("reefvision_edge-0.1.0-*.whl"))
+def test_verified_application_wheel_contains_dashboard_assets(tmp_path: Path) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "--no-deps",
+            "--no-build-isolation",
+            "--wheel-dir",
+            str(tmp_path),
+            str(ROOT),
+        ],
+        check=True,
+    )
+    wheels = list(tmp_path.glob("reefvision_edge-1.1.8-*.whl"))
     assert len(wheels) == 1
 
     with zipfile.ZipFile(wheels[0]) as wheel:
@@ -133,9 +149,7 @@ def test_verified_application_wheel_contains_dashboard_assets() -> None:
 
     assert "reefvision_edge/static/index.html" in names
     assert any(
-        name.startswith("reefvision_edge/static/assets/")
-        and name.endswith(".js")
-        for name in names
+        name.startswith("reefvision_edge/static/assets/") and name.endswith(".js") for name in names
     )
     assert any(
         name.startswith("reefvision_edge/static/assets/") and name.endswith(".css")
@@ -156,7 +170,7 @@ def test_msi_build_reinstalls_the_application_wheel_from_the_selected_bundle() -
     script = (ROOT / "scripts" / "build_windows_msi.ps1").read_text(encoding="utf-8")
 
     assert "--force-reinstall" in script
-    assert '"reefvision-edge==0.1.0"' in script
+    assert '"reefvision-edge==$version"' in script
 
 
 def test_frozen_backend_collects_and_activates_nested_nvidia_dll_directories() -> None:
@@ -172,9 +186,7 @@ def test_frozen_backend_collects_and_activates_nested_nvidia_dll_directories() -
 
 
 def test_frozen_backend_embeds_and_reports_bundle_commit_identity() -> None:
-    build_script = (ROOT / "scripts" / "build_windows_msi.ps1").read_text(
-        encoding="utf-8"
-    )
+    build_script = (ROOT / "scripts" / "build_windows_msi.ps1").read_text(encoding="utf-8")
     backend_entry = (WINDOWS / "backend_entry.py").read_text(encoding="utf-8")
 
     assert "REEFVISION_EDGE_BUILD_COMMIT" in build_script
@@ -183,12 +195,10 @@ def test_frozen_backend_embeds_and_reports_bundle_commit_identity() -> None:
 
 
 def test_installed_acceptance_requires_new_uploads_and_uninstall_isolation() -> None:
-    acceptance = (ROOT / "scripts" / "acceptance_windows_installed.ps1").read_text(
+    acceptance = (ROOT / "scripts" / "acceptance_windows_installed.ps1").read_text(encoding="utf-8")
+    uninstall = (ROOT / "scripts" / "acceptance_windows_uninstall_isolation.ps1").read_text(
         encoding="utf-8"
     )
-    uninstall = (
-        ROOT / "scripts" / "acceptance_windows_uninstall_isolation.ps1"
-    ).read_text(encoding="utf-8")
 
     assert "$existingModelIds" in acceptance
     assert "$existingSourceIds" in acceptance
@@ -213,25 +223,18 @@ def test_model_converter_lock_is_exact_hashed_windows_python_312_closure() -> No
     assert "onnx==1.23.2" in "\n".join(lines)
     assert len(lines) >= 40
     assert all(
-        re.fullmatch(r"[a-zA-Z0-9_.-]+==[^ ]+ --hash=sha256:[0-9a-f]{64}", line)
-        for line in lines
+        re.fullmatch(r"[a-zA-Z0-9_.-]+==[^ ]+ --hash=sha256:[0-9a-f]{64}", line) for line in lines
     )
 
 
 def test_converter_license_review_covers_every_locked_distribution() -> None:
     lock_names = {
         line.split("==", 1)[0].casefold().replace("_", "-")
-        for line in (WINDOWS / "model-converter.lock")
-        .read_text(encoding="utf-8")
-        .splitlines()
+        for line in (WINDOWS / "model-converter.lock").read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     }
-    review = json.loads(
-        (WINDOWS / "model-converter-licenses.json").read_text(encoding="utf-8")
-    )
-    reviewed = {
-        item["name"].casefold().replace("_", "-") for item in review["packages"]
-    }
+    review = json.loads((WINDOWS / "model-converter-licenses.json").read_text(encoding="utf-8"))
+    reviewed = {item["name"].casefold().replace("_", "-") for item in review["packages"]}
 
     assert reviewed == lock_names
     assert all(item["redistribution_reviewed"] is True for item in review["packages"])
@@ -247,13 +250,9 @@ def test_converter_bundle_and_msi_fail_closed_and_exclude_research_files() -> No
     converter = (ROOT / "scripts" / "build_windows_converter_bundle.ps1").read_text(
         encoding="utf-8"
     )
-    offline = (ROOT / "scripts" / "build_offline_bundle.ps1").read_text(
-        encoding="utf-8"
-    )
+    offline = (ROOT / "scripts" / "build_offline_bundle.ps1").read_text(encoding="utf-8")
     msi = (ROOT / "scripts" / "build_windows_msi.ps1").read_text(encoding="utf-8")
-    spec = (WINDOWS / "reefvision-edge-model-converter.spec").read_text(
-        encoding="utf-8"
-    )
+    spec = (WINDOWS / "reefvision-edge-model-converter.spec").read_text(encoding="utf-8")
 
     assert "--require-hashes" in converter
     assert "model-converter-licenses.json" in converter
@@ -268,9 +267,7 @@ def test_converter_bundle_and_msi_fail_closed_and_exclude_research_files() -> No
 
 
 def test_offline_bundle_cleans_only_generated_python_build_outputs() -> None:
-    offline = (ROOT / "scripts" / "build_offline_bundle.ps1").read_text(
-        encoding="utf-8"
-    )
+    offline = (ROOT / "scripts" / "build_offline_bundle.ps1").read_text(encoding="utf-8")
 
     assert 'Join-Path $repoRoot "build"' in offline
     assert 'Join-Path $repoRoot "src\\reefvision_edge.egg-info"' in offline

@@ -16,6 +16,7 @@ class ComputeChoice(StrEnum):
     AUTO = "auto"
     NVIDIA_GPU = "nvidia"
     CPU = "cpu"
+    TENSORRT = "tensorrt"
 
 
 class ComputeDeviceError(RuntimeError):
@@ -44,6 +45,8 @@ class OperatorProfile:
 
 
 def preload_nvidia_runtime() -> None:
+    if os.name != "nt":
+        return  # Linux and Jetson use the host CUDA/cuDNN linker configuration.
     preload = getattr(ort, "preload_dlls", None)
     if preload is None:
         return
@@ -133,30 +136,37 @@ def cpu_fallback(requested: ComputeChoice, reason: str) -> ComputeResolution:
 def resolve_compute(choice: ComputeChoice | str) -> ComputeResolution:
     requested = ComputeChoice(choice)
     if requested is ComputeChoice.CPU:
-        return _cpu_resolution(
-            requested, "CPU was selected explicitly.", fell_back=False
-        )
+        return _cpu_resolution(requested, "CPU was selected explicitly.", fell_back=False)
 
     try:
         preload_nvidia_runtime()
     except Exception as exc:
-        if requested is ComputeChoice.NVIDIA_GPU:
+        if requested in {ComputeChoice.NVIDIA_GPU, ComputeChoice.TENSORRT}:
             raise ComputeDeviceError(
-                "NVIDIA GPU mode could not load the bundled CUDA/cuDNN runtime: "
-                f"{exc}"
+                f"NVIDIA GPU mode could not load the bundled CUDA/cuDNN runtime: {exc}"
             ) from exc
         return cpu_fallback(requested, f"CUDA/cuDNN DLL preload failed: {exc}")
 
     available = ort.get_available_providers()
+    if requested is ComputeChoice.TENSORRT:
+        if "TensorrtExecutionProvider" not in available:
+            raise ComputeDeviceError("TensorRT execution provider is unavailable in this runtime.")
+        order = ("TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider")
+        return ComputeResolution(
+            requested,
+            tuple(ep for ep in order if ep in available),
+            "TensorrtExecutionProvider",
+            detect_nvidia_device(),
+            "TensorRT selected explicitly.",
+            False,
+        )
     if "CUDAExecutionProvider" not in available:
         reason = (
             "CUDAExecutionProvider is not available. Install or rebuild with the "
             "Windows CUDA runtime profile and verify the NVIDIA driver."
         )
         if requested is ComputeChoice.NVIDIA_GPU:
-            raise ComputeDeviceError(
-                "NVIDIA GPU mode requires CUDAExecutionProvider. " + reason
-            )
+            raise ComputeDeviceError("NVIDIA GPU mode requires CUDAExecutionProvider. " + reason)
         return _cpu_resolution(requested, reason + " Using CPU.", fell_back=True)
 
     providers = ["CUDAExecutionProvider"]

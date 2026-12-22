@@ -32,7 +32,7 @@ def test_lan_auth_covers_ui_api_and_preview_routes(tmp_path: Path) -> None:
         auth_username="field",
         auth_password="secret-value",
     )
-    client = TestClient(create_app(settings))
+    client = TestClient(create_app(settings), base_url="https://station.local")
 
     for path in ("/", "/api/health", "/api/previews/missing"):
         response = client.get(path)
@@ -57,7 +57,7 @@ def test_bad_basic_credentials_are_rejected(tmp_path: Path) -> None:
     )
     token = base64.b64encode(b"field:wrong").decode("ascii")
 
-    response = TestClient(create_app(settings)).get(
+    response = TestClient(create_app(settings), base_url="https://station.local").get(
         "/api/health", headers={"Authorization": f"Basic {token}"}
     )
 
@@ -65,18 +65,14 @@ def test_bad_basic_credentials_are_rejected(tmp_path: Path) -> None:
 
 
 def test_loopback_rejects_foreign_origins_and_untrusted_hosts(tmp_path: Path) -> None:
-    client = TestClient(
-        create_app(Settings(data_dir=tmp_path)), base_url="http://127.0.0.1"
-    )
+    client = TestClient(create_app(Settings(data_dir=tmp_path)), base_url="http://127.0.0.1")
 
     foreign = client.post(
         "/api/sources/camera",
         json={"device": "/dev/video0"},
         headers={"Origin": "https://attacker.example"},
     )
-    rebound = client.get(
-        "/api/health", headers={"Host": "attacker.example"}
-    )
+    rebound = client.get("/api/health", headers={"Host": "attacker.example"})
     same_origin = client.post(
         "/api/sources/camera",
         json={"device": "/dev/video0"},

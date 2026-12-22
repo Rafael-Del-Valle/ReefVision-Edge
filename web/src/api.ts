@@ -1,8 +1,10 @@
 import type {
   Capabilities,
   CaptureDevice,
+  FieldSwitchPreferences,
   MonitorStatus,
   ModelImportRecord,
+  OnnxInspection,
   ModelRecord,
   PublicSettings,
   SessionRecord,
@@ -12,16 +14,44 @@ import type {
 
 interface ApiErrorBody {
   error?: { code?: string; message?: string };
-  detail?: string;
+  detail?: unknown;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+// FastAPI returns validation errors as a list. Only report the first field
+// and its guidance. The rejected input can contain an entire private project.
+function validationMessage(detail: unknown, projectSave: boolean) {
+  if (!Array.isArray(detail)) return;
+  const issue = detail.find((v) => typeof v?.msg === "string" && v.msg.trim());
+  if (!issue) return;
+  const location = Array.isArray(issue.loc) ? issue.loc : [];
+  const last = location.at(-1);
+  const field = typeof last === "string" && last !== "body"
+    ? last.replaceAll("_", " ")
+    : "";
+  const camera = location[1] === "cameras" && Number.isInteger(location[2])
+    ? `Camera ${location[2] + 1}, `
+    : "";
+  const label = camera + field;
+  const reason: string = issue.msg.trim().replace(/^Value error, /, "");
+  const guidance = label ? `${label} — ${reason}`.replace(" — Input should ", " must ") : reason;
+  const sentence = guidance.replace(/^./, (letter) => letter.toUpperCase()).replace(/([^.!?])$/, "$1.");
+  return projectSave
+    ? `Project not saved. ${sentence} Correct the setting and try again.`
+    : sentence;
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
       const body = (await response.json()) as ApiErrorBody;
-      message = body.error?.message ?? body.detail ?? message;
+      const detail = body.error?.message ?? body.detail;
+      const projectSave =
+        (path === "/api/projects" && init?.method === "POST") ||
+        (/^\/api\/projects\/[^/]+$/.test(path) && init?.method === "PUT");
+      message = typeof detail === "string" ? detail :
+        validationMessage(detail, projectSave) ?? message;
     } catch {
       // Keep the status-derived fallback when the response is not JSON.
     }
@@ -32,11 +62,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   models: () => request<ModelRecord[]>("/api/models"),
+  importDeployment: (file: File) => {
+    const body = new FormData();
+    body.append("package", file);
+    return request<ModelRecord>("/api/models/exchange", { method: "POST", body });
+  },
   sources: () => request<SourceRecord[]>("/api/sources"),
   sessions: () => request<SessionRecord[]>("/api/sessions"),
   capabilities: () => request<Capabilities>("/api/capabilities"),
   settings: () => request<PublicSettings>("/api/settings"),
-  captureDevices: () => request<CaptureDevice[]>("/api/capture-devices"),
+  fieldSwitchConfig: () =>
+    request<FieldSwitchPreferences>("/api/field-switch/config"),
+  saveFieldSwitchConfig: (preferences: FieldSwitchPreferences) =>
+    request<FieldSwitchPreferences>("/api/field-switch/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(preferences),
+    }),
+  captureDevices: (probe = false) => request<CaptureDevice[]>("/api/capture-devices" + (probe ? "?probe=true" : "")),
   monitorStatus: () => request<MonitorStatus>("/api/monitor/status"),
   selectMonitor: (sourceId: string) =>
     request<MonitorStatus>("/api/monitor/select", {
@@ -50,6 +93,12 @@ export const api = {
     body.append("model", model);
     body.append("metadata_json", await metadata.text());
     return request<ModelRecord>("/api/models", { method: "POST", body });
+  },
+  inspectOnnx: async (model: File, metadata?: File) => {
+    const body = new FormData();
+    body.append("model", model);
+    if (metadata) body.append("metadata_json", await metadata.text());
+    return request<OnnxInspection>("/api/models/inspect", { method: "POST", body });
   },
   inspectModelImport: (
     checkpoint: File,

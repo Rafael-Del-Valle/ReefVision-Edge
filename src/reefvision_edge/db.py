@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS models (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS model_deployments (
+    package_id TEXT NOT NULL, version TEXT NOT NULL, local_model TEXT NOT NULL UNIQUE
+    REFERENCES models(id), manifest TEXT NOT NULL, PRIMARY KEY(package_id,version)
+);
+
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -119,6 +124,7 @@ class Database:
             connection.executescript(SCHEMA)
             self._add_missing_columns(connection, "sessions", SESSION_MIGRATIONS)
             self._add_missing_columns(connection, "frames", FRAME_MIGRATIONS)
+            self._add_missing_columns(connection, "detections", {"oriented_corners": "TEXT"})
             connection.execute(
                 """
                 INSERT INTO metadata (key, value) VALUES ('schema_version', '2')
@@ -134,19 +140,13 @@ class Database:
     def _add_missing_columns(
         connection: sqlite3.Connection, table: str, migrations: dict[str, str]
     ) -> None:
-        existing = {
-            str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")
-        }
+        existing = {str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")}
         for name, declaration in migrations.items():
             if name not in existing:
-                connection.execute(
-                    f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
-                )
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
     def release_emergency_reserve(self) -> None:
-        (self.path.parent / ".reefvision-edge-emergency-reserve").unlink(
-            missing_ok=True
-        )
+        (self.path.parent / ".reefvision-edge-emergency-reserve").unlink(missing_ok=True)
 
     def recover_interrupted_sessions(self) -> int:
         with self.connect() as connection:

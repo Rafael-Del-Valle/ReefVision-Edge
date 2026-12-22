@@ -4,13 +4,15 @@ from pathlib import Path
 
 from importlib.metadata import PackageNotFoundError, distribution
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 
 SPEC_DIR = Path(SPECPATH)
 ROOT = SPEC_DIR.parents[1]
 
 datas = collect_data_files("reefvision_edge")
+for package in ("openpyxl", "et-xmlfile", "psutil", "paho-mqtt"):
+    datas.extend(copy_metadata(package))
 binaries: list[tuple[str, str]] = []
 hiddenimports = collect_submodules("uvicorn")
 identity_path = ROOT / ".artifacts" / "windows-msi" / "build-identity.json"

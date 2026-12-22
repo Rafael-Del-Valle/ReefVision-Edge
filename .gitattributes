@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.webp binary
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Preserve the bytes of this release, including upstream notices and their digests.
+* -text -export-subst

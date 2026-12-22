@@ -338,9 +338,19 @@ def run_acceptance(args: argparse.Namespace) -> dict[str, Any]:
     if tiled_session["provider"] != "CUDAExecutionProvider":
         raise AssertionError(f"Tiled session did not use CUDA: {tiled_session}")
 
-    metadata = json.loads((args.bundle_path / "BUNDLE-METADATA.json").read_text(encoding="utf-8"))
+    provenance = args.bundle_path / "build-provenance.json"
+    if provenance.is_file():
+        metadata = json.loads(provenance.read_text(encoding="utf-8-sig"))
+        tested_commit = metadata["source_commit"]
+        if metadata["build_runtime"]["build_commit"] != tested_commit:
+            raise ValueError("Frozen runtime and manufacture source revisions disagree.")
+    else:
+        metadata = json.loads(
+            (args.bundle_path / "BUNDLE-METADATA.json").read_text(encoding="utf-8")
+        )
+        tested_commit = metadata["commit"]
     result = {
-        "tested_commit": metadata["commit"],
+        "tested_commit": tested_commit,
         "bundle_path": str(args.bundle_path.resolve()),
         "fixture": json.loads((fixture / "fixture-manifest.json").read_text(encoding="utf-8")),
         "converter": {

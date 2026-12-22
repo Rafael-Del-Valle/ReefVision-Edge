@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import zipfile
@@ -132,7 +133,7 @@ class ExportService:
                 """
                 SELECT f.frame_index, f.timestamp_ms, f.width, f.height,
                     d.class_id, d.class_name, d.score,
-                    d.x_min, d.y_min, d.x_max, d.y_max, d.id
+                    d.x_min, d.y_min, d.x_max, d.y_max, d.id, d.oriented_corners
                 FROM frames f JOIN detections d ON d.frame_id = f.id
                 WHERE f.session_id = ?
                 ORDER BY f.frame_index, d.class_id, d.id
@@ -215,6 +216,7 @@ class ExportService:
                 "sha256": model[2],
                 "metadata_sha256": model[3],
                 "format": metadata.format,
+                "task": metadata.task,
                 "input": {
                     "width": metadata.input_width,
                     "height": metadata.input_height,
@@ -299,7 +301,9 @@ class ExportService:
                 }
             )
         output = io.StringIO(newline="")
-        writer = csv.DictWriter(output, fieldnames=CSV_FIELDS, lineterminator="\n")
+        oriented = metadata.task == "oriented_detection"
+        fields = (*CSV_FIELDS, "oriented_corners") if oriented else CSV_FIELDS
+        writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         for row in rows:
             writer.writerow(
@@ -319,6 +323,7 @@ class ExportService:
                     "y_min": f"{row[8]:.3f}",
                     "x_max": f"{row[9]:.3f}",
                     "y_max": f"{row[10]:.3f}",
+                    **({"oriented_corners": row[12]} if oriented else {}),
                 }
             )
         attachments: list[tuple[str, Path]] = []
@@ -430,6 +435,19 @@ def validate_export(path: Path) -> ExportSummary:
         )
         if not 0 <= score <= 1:
             raise ExportError("Detection score is outside [0, 1].")
+        if model.get("task") == "oriented_detection":
+            try:
+                corners = json.loads(row.get("oriented_corners") or "null")
+            except json.JSONDecodeError as exc:
+                raise ExportError("Expected four finite source-pixel corners.") from exc
+            if not (
+                isinstance(corners, list) and len(corners) == 4 and all(
+                    isinstance(point, list) and len(point) == 2
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in point)
+                    for point in corners
+                )
+            ):
+                raise ExportError("Expected four finite source-pixel corners.")
         width = _integer(frame.get("width"), "frame width")
         height = _integer(frame.get("height"), "frame height")
         if _integer(row.get("source_width"), "source_width") != width or _integer(

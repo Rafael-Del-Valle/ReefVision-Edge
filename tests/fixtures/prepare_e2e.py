@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tests.fixtures.build_tiny_model import build_tiny_yolo_model
 from tests.fixtures.build_video import build_mjpeg_video
+from tests.test_ecosystem_exchange import model_package
 from tests.test_model_registry import valid_metadata
 
 
@@ -19,7 +20,8 @@ def main() -> None:
     if output.exists():
         shutil.rmtree(output)
     output.mkdir(parents=True)
-    build_tiny_yolo_model(output / "tiny.onnx")
+    graph = build_tiny_yolo_model(output / "tiny.onnx")
+    (output / "deployment.zip").write_bytes(model_package(graph.read_bytes()))
     build_mjpeg_video(output / "reef.avi")
     (output / "metadata.json").write_text(
         json.dumps(valid_metadata(), indent=2, sort_keys=True) + "\n",

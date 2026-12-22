@@ -5,7 +5,10 @@ import { expect, test } from "@playwright/test";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.resolve(here, "../../.e2e-fixtures");
-const screenshots = path.resolve(here, "../../../docs/screenshots");
+const screenshots = path.resolve(
+  here,
+  "../../../.artifacts/regression-screenshots",
+);
 
 async function stabilizeScreenshotText(page: import("@playwright/test").Page) {
   await page.evaluate(() => {
@@ -47,7 +50,7 @@ test.describe.serial("ReefVision-Edge field workflow", () => {
     await page.getByRole("button", { name: "Register ONNX" }).click();
     await expect(page.getByText("Tiny Coral Detector")).toBeVisible();
 
-    await page.getByRole("tab", { name: "Monitor" }).click();
+    await page.getByRole("tab", { name: "Monitor", exact: true }).click();
     await expect(page.getByLabel("Model")).toContainText("Tiny Coral Detector");
     await page.getByText("Register a source").click();
 
@@ -73,7 +76,7 @@ test.describe.serial("ReefVision-Edge field workflow", () => {
 
     await page.reload();
     await expect(page.getByRole("status", { name: "completed" })).toBeVisible();
-    await page.getByRole("tab", { name: "Sessions" }).click();
+    await page.getByRole("tab", { name: "Recordings and Data" }).click();
     await expect(page.getByText("6 detections")).toBeVisible();
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("link", { name: "Export" }).click();
@@ -135,10 +138,9 @@ test.describe.serial("ReefVision-Edge field workflow", () => {
       "--rv-info": "#8fc7ff",
     });
     await expect(page.locator("body")).toHaveCSS("color", "rgb(234, 248, 245)");
-    await expect(page.getByRole("tab", { name: "Monitor" })).toHaveCSS(
-      "background-color",
-      "rgb(114, 219, 201)",
-    );
+    await expect(
+      page.getByRole("tab", { name: "Monitor", exact: true }),
+    ).toHaveCSS("background-color", "rgb(114, 219, 201)");
     await expect(page.locator(".preview-panel")).toHaveCSS(
       "border-color",
       "rgba(182, 238, 228, 0.14)",
@@ -150,7 +152,7 @@ test.describe.serial("ReefVision-Edge field workflow", () => {
       "background-image",
       "linear-gradient(135deg, rgb(128, 221, 206), rgb(114, 219, 201))",
     );
-    const monitorTab = page.getByRole("tab", { name: "Monitor" });
+    const monitorTab = page.getByRole("tab", { name: "Monitor", exact: true });
     await monitorTab.focus();
     await expect(monitorTab).toHaveCSS("outline-color", "rgb(114, 219, 201)");
     await completed.evaluate((element) => {
@@ -186,7 +188,7 @@ test.describe.serial("ReefVision-Edge field workflow", () => {
       path: path.join(screenshots, "monitor-laptop.png"),
       fullPage: true,
     });
-    await page.getByRole("tab", { name: "Sessions" }).click();
+    await page.getByRole("tab", { name: "Recordings and Data" }).click();
     await stabilizeScreenshotText(page);
     await page.screenshot({
       path: path.join(screenshots, "sessions-laptop.png"),
@@ -199,13 +201,13 @@ test.describe.serial("ReefVision-Edge field workflow", () => {
     });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("tab", { name: "Monitor" }).click();
+    await page.getByRole("tab", { name: "Monitor", exact: true }).click();
     await stabilizeScreenshotText(page);
     await page.screenshot({
       path: path.join(screenshots, "monitor-compact.png"),
       fullPage: true,
     });
-    await page.getByRole("tab", { name: "Sessions" }).click();
+    await page.getByRole("tab", { name: "Recordings and Data" }).click();
     await stabilizeScreenshotText(page);
     await page.screenshot({
       path: path.join(screenshots, "sessions-compact.png"),

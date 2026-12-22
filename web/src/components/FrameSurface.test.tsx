@@ -173,3 +173,36 @@ test("cancels a stale decoded frame when the stream changes", async () => {
   expect(drawImage.mock.calls[0][0]).toBe(newBitmap);
   expect(oldBitmap.close).toHaveBeenCalled();
 });
+
+test("completed preview delays release their abort callbacks", async () => {
+  vi.useFakeTimers();
+  const added = vi.spyOn(AbortSignal.prototype, "addEventListener");
+  const removed = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+  installCanvas();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 404 })),
+  );
+  try {
+    const view = render(
+      <FrameSurface
+        endpoint="/api/frame"
+        streamKey="pressure"
+        label="Camera"
+        targetFps={30}
+      />,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const registrations = added.mock.calls.filter(
+      ([name]) => name === "abort",
+    ).length;
+    const removals = removed.mock.calls.filter(
+      ([name]) => name === "abort",
+    ).length;
+    expect(registrations).toBeGreaterThan(280);
+    expect(registrations - removals).toBeLessThanOrEqual(1);
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});

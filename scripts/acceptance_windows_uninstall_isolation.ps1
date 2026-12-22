@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param(
-    [string]$MsiPath = (Join-Path $env:USERPROFILE "Downloads\ReefVision-Edge-0.1.0-windows-x64.msi")
+    [string]$MsiPath = (Join-Path $PSScriptRoot "..\.artifacts\windows-msi\ReefVision-Edge-1.0.0-windows-x64.msi")
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+if ($env:COMPUTERNAME -ne "RVQA-GUEST" -or (Get-Volume C).FileSystemLabel -ne "RVGUEST") { throw "Run the uninstall rehearsal only in the disposable QA guest." }
 
 function Assert-That([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -45,7 +46,7 @@ $referenceDirectory = Join-Path $env:LOCALAPPDATA "Programs\ReefVision"
 $referenceDirectoryExisted = Test-Path -LiteralPath $referenceDirectory
 $referenceSentinel = Join-Path $referenceDirectory "CodexMsiIsolationSentinel-$runToken.txt"
 $referenceRegistry = "HKCU:\Software\ReefVision\CodexMsiIsolationSentinel-$runToken"
-$edgeDataDirectory = Join-Path $env:LOCALAPPDATA "ReefVision-Edge"
+$edgeDataDirectory = Join-Path $env:LOCALAPPDATA "ReefVision-Edge-0.2"
 $edgeDataSentinel = Join-Path $edgeDataDirectory "uninstall-isolation-$runToken.txt"
 $edgeInstall = Join-Path $env:LOCALAPPDATA "Programs\ReefVision-Edge\ReefVision-Edge.exe"
 $edgeShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\ReefVision-Edge\ReefVision-Edge.lnk"

@@ -21,7 +21,8 @@ export function parseFrameHeaders(headers: Headers): {
   publishedAt: number | null;
 } {
   const rawFrameIndex = headers.get("X-Frame-Index");
-  const rawPublishedAt = headers.get("X-Frame-Published-At");
+  const rawPublishedAt =
+    headers.get("X-Frame-Captured-At") ?? headers.get("X-Frame-Published-At");
   const frameIndex = rawFrameIndex === null ? NaN : Number(rawFrameIndex);
   const publishedAt = rawPublishedAt === null ? NaN : Number(rawPublishedAt);
   return {
@@ -32,16 +33,15 @@ export function parseFrameHeaders(headers: Headers): {
 }
 
 function waitForNextFrame(delayMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, delayMs);
-    signal.addEventListener(
-      "abort",
-      () => {
-        window.clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const finish = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, delayMs);
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 
@@ -65,6 +65,7 @@ export const FrameSurface = memo(function FrameSurface({
     let telemetryStartedAt = performance.now();
     let displayedFrames = 0;
     let lastDisplayedFrameIndex: number | null = null;
+    let lastRevision: string | null = null;
     let frameWidth: number | null = null;
     let frameHeight: number | null = null;
 
@@ -83,7 +84,8 @@ export const FrameSurface = memo(function FrameSurface({
             );
             const isDistinctFrame =
               frameIndex === null || frameIndex !== lastDisplayedFrameIndex;
-            if (isDistinctFrame) {
+            const revision = response.headers.get("X-Frame-Revision");
+            if (isDistinctFrame || revision !== lastRevision) {
               bitmap = await createImageBitmap(await response.blob());
               if (!controller.signal.aborted) {
                 const canvas = canvasRef.current;
@@ -100,7 +102,8 @@ export const FrameSurface = memo(function FrameSurface({
                   frameWidth = bitmap.width;
                   frameHeight = bitmap.height;
                   context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                  displayedFrames += 1;
+                  if (isDistinctFrame) displayedFrames += 1;
+                  lastRevision = revision;
                   lastDisplayedFrameIndex = frameIndex;
                 }
               }

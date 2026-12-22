@@ -21,7 +21,9 @@ if (
 rmSync(dataDir, { recursive: true, force: true });
 rmSync(fixtureDir, { recursive: true, force: true });
 
-const python = path.join(repoRoot, ".venv", "Scripts", "python.exe");
+const python =
+  process.env.REEFVISION_EDGE_TEST_PYTHON ||
+  path.join(repoRoot, ".venv", "Scripts", "python.exe");
 const result = spawnSync(
   python,
   ["-m", "tests.fixtures.prepare_e2e", fixtureDir],

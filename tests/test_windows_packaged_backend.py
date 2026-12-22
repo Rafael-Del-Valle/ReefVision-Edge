@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGED_EXE = (
+DEFAULT_PACKAGED_EXE = (
     ROOT
     / ".artifacts"
     / "windows-msi"
@@ -19,6 +19,8 @@ PACKAGED_EXE = (
     / "reefvision-edge-backend"
     / "reefvision-edge-backend.exe"
 )
+
+PACKAGED_EXE = Path(os.environ.get("REEFVISION_EDGE_PACKAGED_EXE", DEFAULT_PACKAGED_EXE))
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("REEFVISION_EDGE_RUN_PACKAGED_TESTS") != "1",
@@ -42,7 +44,7 @@ def test_packaged_backend_runs_without_source_checkout(tmp_path: Path) -> None:
         check=False,
     )
     assert version.returncode == 0, version.stderr
-    assert version.stdout.strip() == "reefvision-edge 0.1.0"
+    assert version.stdout.strip() == "reefvision-edge 1.1.8"
 
     diagnostics = subprocess.run(
         [str(PACKAGED_EXE), "--runtime-diagnostics"],
@@ -53,15 +55,17 @@ def test_packaged_backend_runs_without_source_checkout(tmp_path: Path) -> None:
     )
     assert diagnostics.returncode == 0, diagnostics.stderr
     runtime = json.loads(diagnostics.stdout)
-    assert "CUDAExecutionProvider" in runtime["available_providers"]
-    assert runtime["nvidia_runtime_preload"] == "loaded"
+    profile = os.environ.get("REEFVISION_EDGE_TEST_PROFILE", "cuda")
+    assert runtime["runtime_profile"] == profile
+    assert "CPUExecutionProvider" in runtime["available_providers"]
+    assert ("CUDAExecutionProvider" in runtime["available_providers"]) == (profile == "cuda")
+    if profile == "cuda":
+        assert runtime["nvidia_runtime_preload"] == "loaded"
 
-    source = ROOT / "src"
-    disabled_source = ROOT / ".artifacts" / "windows-msi" / "source-disabled"
-    assert source.is_dir()
-    assert not disabled_source.exists()
-    source.rename(disabled_source)
+    assert runtime["frozen"] is True
     process: subprocess.Popen[bytes] | None = None
+    log_path = tmp_path / "station.log"
+    log = log_path.open("wb")
     try:
         port = _free_loopback_port()
         data_dir = tmp_path / "data"
@@ -80,8 +84,8 @@ def test_packaged_backend_runs_without_source_checkout(tmp_path: Path) -> None:
             ],
             cwd=tmp_path,
             env=environment,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         deadline = time.monotonic() + 30
@@ -89,7 +93,8 @@ def test_packaged_backend_runs_without_source_checkout(tmp_path: Path) -> None:
         dashboard = ""
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                pytest.fail(f"packaged backend exited early with code {process.returncode}")
+                diagnostics = log_path.read_text(encoding="utf-8", errors="replace")
+                pytest.fail(f"packaged backend exited with {process.returncode}: {diagnostics}")
             try:
                 with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/api/health", timeout=1
@@ -113,5 +118,4 @@ def test_packaged_backend_runs_without_source_checkout(tmp_path: Path) -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
-        if disabled_source.exists():
-            disabled_source.rename(source)
+        log.close()

@@ -4,10 +4,11 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import numpy as np
 import onnxruntime as ort
@@ -18,8 +19,11 @@ from reefvision_edge.domain import (
     ConversionProvenance,
     InferenceProfile,
     ModelMetadata,
+    OutputMetadata,
     RegisteredModel,
 )
+from reefvision_edge.geometry import LetterboxMapping
+from reefvision_edge.task_adapters import decode_task, input_shape, validate_signature
 
 
 class ModelRegistrationError(ValueError):
@@ -30,6 +34,13 @@ def canonical_metadata_bytes(metadata: ModelMetadata) -> bytes:
     return json.dumps(
         metadata.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
+
+
+def require_onnx_filename(filename: str) -> None:
+    if Path(filename).suffix.casefold() != ".onnx":
+        raise ModelRegistrationError(
+            "Select a supported ONNX graph or use trusted checkpoint conversion."
+        )
 
 
 def select_provider(available: list[str]) -> str:
@@ -50,34 +61,83 @@ class ModelRegistry:
         self.storage_dir = storage_dir
         self.max_model_bytes = max_model_bytes
 
-    def register(
-        self,
-        model_stream: BinaryIO,
-        filename: str,
-        metadata_value: Mapping[str, object],
-    ) -> RegisteredModel:
-        if Path(filename).suffix.casefold() != ".onnx":
+    def existing_deployment(self, deployment: dict[str, Any]) -> RegisteredModel | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT local_model,manifest FROM model_deployments "
+                "WHERE package_id=? AND version=?",
+                (deployment["id"], deployment["version"]),
+            ).fetchone()
+        if row is None:
+            return None
+        stored = json.loads(row[1])
+        if stored != deployment:
             raise ModelRegistrationError(
-                "Only local ONNX object detectors are supported; checkpoint formats are rejected."
+                "Another deployment already uses this package ID and version."
             )
-        try:
-            metadata = ModelMetadata.model_validate(metadata_value)
-        except ValidationError as exc:
-            raise ModelRegistrationError(str(exc)) from exc
-        model_bytes = model_stream.read(self.max_model_bytes + 1)
+        return self.get(row[0])
+
+    def _load_graph(self, stream: BinaryIO) -> tuple[bytes, ort.InferenceSession, list[str]]:
+        model_bytes = stream.read(self.max_model_bytes + 1)
         if not model_bytes:
             raise ModelRegistrationError("The ONNX model file is empty.")
         if len(model_bytes) > self.max_model_bytes:
             raise ModelRegistrationError(
                 f"The ONNX model exceeds the {self.max_model_bytes}-byte upload limit."
             )
-
         available = ort.get_available_providers()
         provider = select_provider(available)
         try:
             session = ort.InferenceSession(model_bytes, providers=[provider])
         except Exception as exc:
-            raise ModelRegistrationError(f"The ONNX model could not be loaded: {exc}") from exc
+            raise ModelRegistrationError(
+                "The ONNX model could not be loaded. Use a trusted, "
+                "self-contained graph with supported operators and no external weights."
+            ) from exc
+        return model_bytes, session, available
+
+    def inspect(
+        self, stream: BinaryIO, filename: str, metadata_value: object | None
+    ) -> dict[str, Any]:
+        require_onnx_filename(filename)
+        _, session, available = self._load_graph(stream)
+        inputs, outputs = session.get_inputs(), session.get_outputs()
+        report = dict(
+            ready=False,
+            available_providers=available,
+            inputs=[dict(name=n.name, type=n.type, shape=n.shape) for n in inputs],
+            outputs=[dict(name=n.name, type=n.type, shape=n.shape) for n in outputs],
+            adapter=None,
+            tasks=[],
+            diagnostic="Provide the metadata JSON to verify the task, class order and input size.",
+        )
+        if metadata_value is None:
+            return report
+        try:
+            metadata = ModelMetadata.model_validate(metadata_value)
+            report.update(adapter=metadata.format, tasks=[metadata.task])
+            self._validate_session(session, metadata)
+        except ValueError as exc:
+            report["diagnostic"] = str(exc)
+            return report
+        report.update(ready=True, diagnostic="The CPU registration dry run passed.")
+        return report
+
+    def register(
+        self,
+        model_stream: BinaryIO,
+        filename: str,
+        metadata_value: Mapping[str, object],
+        *,
+        deployment: dict[str, Any] | None = None,
+        original_sidecar: bytes | None = None,
+    ) -> RegisteredModel:
+        require_onnx_filename(filename)
+        try:
+            metadata = ModelMetadata.model_validate(metadata_value)
+        except ValidationError as exc:
+            raise ModelRegistrationError(str(exc)) from exc
+        model_bytes, session, available = self._load_graph(model_stream)
         self._validate_session(session, metadata)
 
         model_id = str(uuid.uuid4())
@@ -88,6 +148,9 @@ class ModelRegistry:
             temporary.mkdir(parents=True, exist_ok=False)
             self._durable_write(temporary / "model.onnx", model_bytes)
             self._durable_write(temporary / "metadata.json", metadata_bytes)
+            if deployment is not None and original_sidecar is not None:
+                self._durable_write(temporary / "exchange.json", json.dumps(deployment).encode())
+                self._durable_write(temporary / "source-metadata.json", original_sidecar)
             temporary.replace(target)
             registered = RegisteredModel(
                 id=model_id,
@@ -95,6 +158,7 @@ class ModelRegistry:
                 path=target / "model.onnx",
                 model_sha256=hashlib.sha256(model_bytes).hexdigest(),
                 metadata_sha256=hashlib.sha256(metadata_bytes).hexdigest(),
+                deployment=deployment,
                 provider=session.get_providers()[0],
                 available_providers=tuple(available),
             )
@@ -116,12 +180,26 @@ class ModelRegistry:
                         registered.provider,
                     ),
                 )
+                if deployment is not None:
+                    connection.execute(
+                        "INSERT INTO model_deployments VALUES(?,?,?,?)",
+                        (
+                            deployment["id"],
+                            deployment["version"],
+                            registered.id,
+                            json.dumps(deployment),
+                        ),
+                    )
             return registered
-        except Exception:
+        except Exception as exc:
             if temporary.exists():
                 shutil.rmtree(temporary)
             if target.exists():
                 shutil.rmtree(target)
+            if isinstance(exc, sqlite3.IntegrityError) and deployment is not None:
+                previous = self.existing_deployment(deployment)
+                if previous is not None:
+                    return previous
             raise
 
     def register_converted(
@@ -188,10 +266,7 @@ class ModelRegistry:
         temporary = self.storage_dir / f".{model_id}.tmp"
         metadata_bytes = canonical_metadata_bytes(metadata)
         conversion_bytes = (
-            json.dumps(
-                provenance.model_dump(mode="json"), indent=2, sort_keys=True
-            )
-            + "\n"
+            json.dumps(provenance.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
         ).encode("utf-8")
         try:
             temporary.mkdir(parents=True, exist_ok=False)
@@ -243,15 +318,19 @@ class ModelRegistry:
         with self.database.connect() as connection:
             row = connection.execute(
                 """
-                SELECT id, path, model_sha256, metadata_sha256, metadata_json, provider
-                FROM models WHERE id = ?
+                SELECT id, path, model_sha256, metadata_sha256, metadata_json, provider, manifest
+                FROM models LEFT JOIN model_deployments ON local_model=id WHERE id = ?
                 """,
                 (model_id,),
             ).fetchone()
         if row is None:
             raise ModelRegistrationError(f"Registered model {model_id} was not found.")
+        exchange_path = Path(row[1]).with_name("exchange.json")
         return RegisteredModel(
             id=row[0],
+            deployment=json.loads(row[6])
+            if row[6] is not None
+            else (json.loads(exchange_path.read_bytes()) if exchange_path.is_file() else None),
             metadata=ModelMetadata.model_validate_json(row[4]),
             path=Path(row[1]),
             model_sha256=row[2],
@@ -278,21 +357,61 @@ class ModelRegistry:
     def _validate_session(session: ort.InferenceSession, metadata: ModelMetadata) -> None:
         inputs = session.get_inputs()
         outputs = session.get_outputs()
-        expected_input = [1, 3, metadata.input_height, metadata.input_width]
-        if (
-            len(inputs) != 1
-            or inputs[0].shape != expected_input
-            or inputs[0].type != "tensor(float)"
+        expected_input = input_shape(metadata)
+        batched = (
+            isinstance(metadata.output, OutputMetadata)
+            and metadata.output.layout == "Bx(4+classes)xN"
+        )
+        shape_ok = len(inputs) == 1 and inputs[0].shape == expected_input
+        if metadata.format == "reefvision_onnx_v1" and len(inputs) == 1:
+            # Size the runtime image from the sidecar. Batch, channels and temporal
+            # axes still have to agree with the registered input contract.
+            end = len(expected_input) - (metadata.preprocessing.layout == "nhwc")
+            spatial_axes = (end - 2, end - 1)
+            shape = inputs[0].shape
+            shape_ok = len(shape) == len(expected_input) and all(
+                actual == expected or (axis in spatial_axes and not isinstance(actual, int))
+                for axis, (actual, expected) in enumerate(zip(shape, expected_input, strict=True))
+            )
+        if batched and len(inputs) == 1:
+            shape = inputs[0].shape
+            shape_ok = (
+                len(shape) == 4
+                and not isinstance(shape[0], int)
+                and shape[1:] == expected_input[1:]
+            )
+        if not shape_ok or inputs[0].type != (
+            "tensor(float16)" if metadata.input_dtype == "float16" else "tensor(float)"
         ):
             raise ModelRegistrationError(
-                f"Model input must be float32 NCHW with fixed shape {expected_input}."
+                f"Model input must be {metadata.input_dtype} with "
+                f"{'dynamic batch and fixed channels/height/width' if batched else 'shape'} "
+                f"{expected_input[1:] if batched else expected_input}."
             )
+        if metadata.format in {"reefvision_onnx_v1", "reefpose_s_v1"}:
+            if metadata.format == "reefpose_s_v1" and inputs[0].name != "images":
+                raise ModelRegistrationError("ReefPose requires input named images.")
+            try:
+                validate_signature(metadata, outputs)
+                sample = np.zeros(expected_input, dtype=metadata.input_dtype)
+                values = session.run(None, {inputs[0].name: sample})
+                width, height = metadata.input_width, metadata.input_height
+                mapping = LetterboxMapping(width, height, width, height, 1, 0, 0)
+                decode_task(
+                    metadata,
+                    {out.name: value for out, value in zip(outputs, values, strict=True)},
+                    mapping,
+                )
+            except Exception as exc:
+                raise ModelRegistrationError(f"Task output validation failed: {exc}") from exc
+            return
         expected_channels = 4 + len(metadata.classes)
         shape = outputs[0].shape if len(outputs) == 1 else None
         if (
             shape is None
+            or outputs[0].type != "tensor(float)"
             or len(shape) != 3
-            or shape[0] != 1
+            or (isinstance(shape[0], int) if batched else shape[0] != 1)
             or shape[1] != expected_channels
             or not isinstance(shape[2], int)
             or shape[2] < 1
@@ -300,7 +419,15 @@ class ModelRegistry:
             raise ModelRegistrationError(
                 "Model output does not match [1, 4 + class_count, candidate_count]."
             )
-        sample = np.zeros(expected_input, dtype=np.float32)
-        result = session.run(None, {inputs[0].name: sample})
-        if len(result) != 1 or result[0].shape != tuple(shape):
-            raise ModelRegistrationError("Model dry-run output does not match its declared output.")
+        for size in (1, 2) if batched else (1,):
+            sample = np.zeros([size, *expected_input[1:]], dtype=np.float32)
+            try:
+                result = session.run(None, {inputs[0].name: sample})
+            except Exception as exc:
+                raise ModelRegistrationError(
+                    f"Model dry-run failed at batch size {size}: {exc}"
+                ) from exc
+            if len(result) != 1 or result[0].shape != (size, *shape[1:]):
+                raise ModelRegistrationError(
+                    "Model dry-run output does not match its declared output."
+                )

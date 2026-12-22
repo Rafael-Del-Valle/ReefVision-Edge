@@ -107,14 +107,36 @@ function installFetch({
     updated_at: number;
   };
 } = {}): void {
+  let switchMode = "inference_and_logging";
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith("/api/station/status"))
+        return jsonResponse({ id: "test-station" });
+      if (url.endsWith("/api/automation/status"))
+        return jsonResponse({ config: null, led: "ready" });
+      if (
+        [
+          "/api/station/routes",
+          "/api/station/peers",
+          "/api/station/queue",
+          "/api/projects",
+          "/api/projects/runs",
+          "/api/projects/runs/active",
+        ].some((path) => url.endsWith(path))
+      )
+        return jsonResponse([]);
+      if (url.endsWith("/api/field-switch/config")) {
+        if (init?.method === "PUT") {
+          switchMode = (JSON.parse(String(init.body)) as { mode: string }).mode;
+        }
+        return jsonResponse({ mode: switchMode });
+      }
       if (url.endsWith("/api/models")) return jsonResponse([model]);
       if (url.endsWith("/api/sources")) return jsonResponse(sources);
       if (url.endsWith("/api/sessions")) return jsonResponse(sessions);
-      if (url.endsWith("/api/capture-devices"))
+      if (url.includes("/api/capture-devices"))
         return jsonResponse([
           {
             id: "camera:msmf:0",
@@ -209,7 +231,7 @@ test("does not discover cameras while a camera session owns capture", async () =
   ).toBeVisible();
   expect(
     fetchMock.mock.calls.filter(([input]) =>
-      String(input).endsWith("/api/capture-devices"),
+      String(input).includes("/api/capture-devices"),
     ),
   ).toHaveLength(0);
   expect(
@@ -252,7 +274,7 @@ test("allows rediscovery after a disconnected camera releases capture", async ()
   ).toBeVisible();
   expect(
     fetchMock.mock.calls.filter(([input]) =>
-      String(input).endsWith("/api/capture-devices"),
+      String(input).includes("/api/capture-devices"),
     ),
   ).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Refresh cameras" })).toBeEnabled();
@@ -289,7 +311,7 @@ test("keeps discovery disabled when another camera session is active", async () 
   ).toBeVisible();
   expect(
     fetchMock.mock.calls.filter(([input]) =>
-      String(input).endsWith("/api/capture-devices"),
+      String(input).includes("/api/capture-devices"),
     ),
   ).toHaveLength(0);
   expect(
@@ -317,10 +339,12 @@ test("starting inference does not rediscover cameras", async () => {
           kind: "camera",
           name: "Camera 1",
         });
+      if (url.endsWith("/api/field-switch/config"))
+        return jsonResponse({ mode: "inference_and_logging" });
       if (url.endsWith("/api/models")) return jsonResponse([model]);
       if (url.endsWith("/api/sources")) return jsonResponse([source]);
       if (url.endsWith("/api/sessions")) return jsonResponse([session]);
-      if (url.endsWith("/api/capture-devices"))
+      if (url.includes("/api/capture-devices"))
         return jsonResponse([
           {
             id: "camera:msmf:0",
@@ -369,7 +393,7 @@ test("starting inference does not rediscover cameras", async () => {
     "thesis_tiling",
   );
   const discoveryCallsBefore = fetchMock.mock.calls.filter(([input]) =>
-    String(input).endsWith("/api/capture-devices"),
+    String(input).includes("/api/capture-devices"),
   ).length;
 
   await user.click(screen.getByRole("button", { name: "Start inference" }));
@@ -404,7 +428,7 @@ test("starting inference does not rediscover cameras", async () => {
 
   expect(
     fetchMock.mock.calls.filter(([input]) =>
-      String(input).endsWith("/api/capture-devices"),
+      String(input).includes("/api/capture-devices"),
     ),
   ).toHaveLength(discoveryCallsBefore);
 });
@@ -439,16 +463,19 @@ test("shows live source compute recording overlays and actual runtime metrics", 
   ).not.toBeInTheDocument();
 
   const fetchMock = vi.mocked(fetch);
+  expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/api/capture-devices"))).toBe(true);
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("probe=true"))).toBe(false);
   const discoveryCallsBefore = fetchMock.mock.calls.filter(([input]) =>
-    String(input).endsWith("/api/capture-devices"),
+    String(input).includes("/api/capture-devices"),
   ).length;
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "Refresh cameras" }));
+  expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/api/capture-devices?probe=true"))).toBe(true);
   await waitFor(() =>
     expect(
       fetchMock.mock.calls.filter(([input]) =>
-        String(input).endsWith("/api/capture-devices"),
+        String(input).includes("/api/capture-devices"),
       ),
     ).toHaveLength(discoveryCallsBefore + 1),
   );
@@ -486,7 +513,7 @@ test("navigates among monitor sessions and settings with runtime state", async (
   render(<App />);
   await screen.findByRole("heading", { name: "Field monitor" });
 
-  await user.click(screen.getByRole("tab", { name: "Sessions" }));
+  await user.click(screen.getByRole("tab", { name: "Recordings and Data" }));
   expect(screen.getByRole("heading", { name: "Saved sessions" })).toBeVisible();
   expect(screen.getByText("6 detections")).toBeVisible();
   expect(screen.getByRole("status", { name: "completed" })).toBeVisible();
@@ -510,4 +537,44 @@ test("reports an actionable station loading failure", async () => {
     "Could not load station data",
   );
   expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+test("saves field switch behavior and restores it when the view reloads", async () => {
+  installFetch();
+  const user = userEvent.setup();
+  const first = render(<App />);
+  await screen.findByRole("heading", { name: "Field monitor" });
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+
+  const selector = screen.getByLabelText(
+    "When the collection switch is turned ON",
+  );
+  expect(selector).toHaveValue("inference_and_logging");
+  await user.selectOptions(selector, "logging_only");
+  await user.click(
+    screen.getByRole("button", { name: "Save switch behavior" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Preference saved on this device",
+    ),
+  );
+  const putCall = vi
+    .mocked(fetch)
+    .mock.calls.find(
+      ([input, init]) =>
+        String(input).endsWith("/api/field-switch/config") &&
+        init?.method === "PUT",
+    );
+  expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+    mode: "logging_only",
+  });
+
+  first.unmount();
+  render(<App />);
+  await screen.findByRole("heading", { name: "Field monitor" });
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+  expect(
+    screen.getByLabelText("When the collection switch is turned ON"),
+  ).toHaveValue("logging_only");
 });

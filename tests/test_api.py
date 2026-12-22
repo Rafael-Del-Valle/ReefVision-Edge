@@ -18,6 +18,26 @@ from reefvision_edge.config import Settings
 FAKE_CONVERTER = Path(__file__).parent / "fixtures" / "fake_converter.py"
 
 
+def test_inspector_explains_graph_and_dry_runs_without_registration(tmp_path):
+    client = TestClient(create_app(Settings(data_dir=tmp_path / "data")), base_url="http://127.0.0.1")
+    path = build_tiny_yolo_model(tmp_path / "tiny.onnx")
+    files = {"model": ("tiny.onnx", path.read_bytes(), "application/octet-stream")}
+    response = client.post("/api/models/inspect", files=files)
+    assert response.status_code == 200
+    report = response.json()
+    assert not report["ready"] and "metadata" in report["diagnostic"].lower()
+    assert report["inputs"][0]["shape"] == [1, 3, 640, 640]
+    assert report["outputs"] and "CPUExecutionProvider" in report["available_providers"]
+    examples = [(valid_metadata(), True), (valid_metadata() | {"input_width": 320}, False)]
+    for meta, expected in examples:
+        result = client.post(
+            "/api/models/inspect", files=files, data={"metadata_json": json.dumps(meta)}
+        ).json()
+        assert result["ready"] == expected
+        assert result["diagnostic"] and result["adapter"] == "ultralytics_yolo_detect_v1"
+    assert client.get("/api/models").json() == []
+
+
 def test_api_runs_recorded_field_workflow_end_to_end(tmp_path: Path) -> None:
     client = TestClient(
         create_app(Settings(data_dir=tmp_path / "data")), base_url="http://127.0.0.1"

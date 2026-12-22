@@ -63,7 +63,11 @@ def render_monitor_frame(
     for detection in detections:
         x_min, y_min, x_max, y_max = (round(value) for value in detection.box)
         if settings.boxes:
-            cv2.rectangle(rendered, (x_min, y_min), (x_max, y_max), OVERLAY_COLOR, 2)
+            if detection.oriented_corners:
+                corners = np.rint(detection.oriented_corners).astype(np.int32)
+                cv2.polylines(rendered, [corners], True, OVERLAY_COLOR, 2)
+            else:
+                cv2.rectangle(rendered, (x_min, y_min), (x_max, y_max), OVERLAY_COLOR, 2)
         if settings.labels:
             label = f"{detection.class_name} {detection.score:.2f}"
             (text_width, text_height), _ = cv2.getTextSize(

@@ -1,9 +1,11 @@
+import { version as dashboardVersion } from "../package.json";
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "./api";
 import type {
   Capabilities,
   CaptureDevice,
+  FieldSwitchPreferences,
   ModelRecord,
   MonitorStatus,
   PublicSettings,
@@ -14,9 +16,27 @@ import type {
 import { Monitor } from "./views/Monitor";
 import { Models } from "./views/Models";
 import { Sessions } from "./views/Sessions";
+import { Appearance } from "./components/Appearance";
 import { Settings } from "./views/Settings";
 
-type View = "monitor" | "models" | "sessions" | "settings";
+import { Projects } from "./views/Projects";
+import { StationSettings } from "./views/StationSettings";
+import { ProjectMonitor, DataRuns, Events } from "./views/FieldOperations";
+import { SpatialMonitor } from "./views/SpatialMonitor";
+import { field } from "./field";
+import type { RunSummary } from "./field";
+import "./field.css";
+
+const tabs = {
+  projects: "Projects",
+  monitor: "Monitor",
+  spatial: "Spatial Monitor",
+  models: "Models",
+  events: "Events",
+  sessions: "Recordings and Data",
+  settings: "Settings",
+} as const;
+type View = keyof typeof tabs;
 
 interface StationData {
   models: ModelRecord[];
@@ -24,6 +44,7 @@ interface StationData {
   sessions: SessionRecord[];
   capabilities: Capabilities;
   settings: PublicSettings;
+  fieldSwitch: FieldSwitchPreferences;
   captureDevices: CaptureDevice[];
   monitorStatus: MonitorStatus;
 }
@@ -59,34 +80,59 @@ function captureIsOwned(
 export function App() {
   const [view, setView] = useState<View>("monitor");
   const [data, setData] = useState<StationData | null>(null);
+  const [fieldRun, setFieldRun] = useState<string | null>(null);
+  const openRun = (id: string) => {
+    setFieldRun(id);
+    setView("monitor");
+  };
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [models, sources, sessions, capabilities, settings, monitorStatus] =
-      await Promise.all([
-        api.models(),
-        api.sources(),
-        api.sessions(),
-        api.capabilities(),
-        api.settings(),
-        api.monitorStatus(),
-      ]);
-    const captureDevices = captureIsOwned(sessions, sources, monitorStatus)
-      ? []
-      : await api.captureDevices();
+    const [
+      models,
+      sources,
+      sessions,
+      capabilities,
+      settings,
+      fieldSwitch,
+      monitorStatus,
+      activeProjects,
+    ] = await Promise.all([
+      api.models(),
+      api.sources(),
+      api.sessions(),
+      api.capabilities(),
+      api.settings(),
+      api.fieldSwitchConfig(),
+      api.monitorStatus(),
+      field<RunSummary[]>("/runs/active").catch(() => []),
+    ]);
+    const activeProject = activeProjects?.[0]?.id;
+    if (activeProject) setFieldRun(activeProject);
     setData({
       models,
       sources,
       sessions,
       capabilities,
       settings,
-      captureDevices,
+      fieldSwitch,
+      captureDevices: [],
       monitorStatus,
     });
     setActiveSessionId((current) => current ?? sessions[0]?.id ?? null);
     setError(null);
+    if (!activeProject && !captureIsOwned(sessions, sources, monitorStatus)) {
+      void api
+        .captureDevices()
+        .then((devices) =>
+          setData((current) =>
+            current ? { ...current, captureDevices: devices } : current,
+          ),
+        )
+        .catch(() => undefined);
+    }
   }, []);
 
   const pollActiveState = useCallback(async () => {
@@ -105,7 +151,7 @@ export function App() {
       captureIsOwned(data.sessions, data.sources, data.monitorStatus)
     )
       return;
-    const captureDevices = await api.captureDevices();
+    const captureDevices = await api.captureDevices(true);
     setData((current) => (current ? { ...current, captureDevices } : current));
   }, [data]);
 
@@ -168,6 +214,7 @@ export function App() {
 
   const openSession = (id: string) => {
     setActiveSessionId(id);
+    setFieldRun(null);
     setView("monitor");
   };
 
@@ -178,22 +225,20 @@ export function App() {
           <div className="brand-mark">RV</div>
           <div>
             <strong>ReefVision-Edge</strong>
-            <span>Jarvis field station</span>
+            <span>Scientific field station</span>
           </div>
         </div>
         <nav role="tablist" aria-label="Primary views">
-          {(["monitor", "models", "sessions", "settings"] as const).map(
-            (item) => (
-              <button
-                key={item}
-                role="tab"
-                aria-selected={view === item}
-                onClick={() => setView(item)}
-              >
-                {item[0].toUpperCase() + item.slice(1)}
-              </button>
-            ),
-          )}
+          {(Object.keys(tabs) as View[]).map((item) => (
+            <button
+              key={item}
+              role="tab"
+              aria-selected={view === item}
+              onClick={() => setView(item)}
+            >
+              {tabs[item]}
+            </button>
+          ))}
         </nav>
         <div className="topbar-status">
           <span className="connection-light" />
@@ -201,7 +246,29 @@ export function App() {
         </div>
       </header>
       <main>
-        {view === "monitor" ? (
+        {view === "projects" && (
+          <Projects
+            sources={data.sources}
+            models={data.models}
+            devices={data.captureDevices}
+            onModels={() => setView("models")}
+            onStarted={openRun}
+            onSource={(v) =>
+              setData((d) =>
+                d ? { ...d, sources: upsertById(d.sources, v) } : d,
+              )
+            }
+          />
+        )}
+        {view === "spatial" && (
+          <SpatialMonitor sources={data.sources} activeRunId={fieldRun} />
+        )}
+        {view === "events" && <Events />}
+        {view === "sessions" && <DataRuns open={openRun} />}
+        {view === "monitor" && fieldRun && (
+          <ProjectMonitor id={fieldRun} onExit={() => setFieldRun(null)} />
+        )}
+        {view === "monitor" && !fieldRun ? (
           <Monitor
             models={data.models}
             sources={data.sources}
@@ -276,12 +343,28 @@ export function App() {
             }}
           />
         ) : null}
+        {view === "settings" && (
+          <>
+            <Appearance />
+            <StationSettings sources={data.sources} />
+          </>
+        )}
         {view === "settings" ? (
-          <Settings capabilities={data.capabilities} settings={data.settings} />
+          <Settings
+            capabilities={data.capabilities}
+            settings={data.settings}
+            fieldSwitch={data.fieldSwitch}
+            onFieldSwitchChange={async (preferences) => {
+              const saved = await api.saveFieldSwitchConfig(preferences);
+              setData((current) =>
+                current ? { ...current, fieldSwitch: saved } : current,
+              );
+            }}
+          />
         ) : null}
       </main>
       <footer>
-        <span>ReefVision-Edge v0.1</span>
+        <span>ReefVision Edge v{dashboardVersion} Field Optimization Edition</span>
         <span>Local-first · no cloud dependency</span>
       </footer>
     </div>

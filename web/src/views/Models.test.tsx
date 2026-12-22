@@ -5,6 +5,7 @@ import { Models } from "./Models";
 
 const apiMocks = vi.hoisted(() => ({
   registerModel: vi.fn(),
+  inspectOnnx: vi.fn(),
   inspectModelImport: vi.fn(),
   modelImport: vi.fn(),
   convertModelImport: vi.fn(),
@@ -43,6 +44,7 @@ const importRecord = {
 };
 
 beforeEach(() => {
+  apiMocks.inspectOnnx.mockReset();
   apiMocks.registerModel.mockReset();
   apiMocks.inspectModelImport.mockReset();
   apiMocks.modelImport.mockReset();
@@ -51,6 +53,22 @@ beforeEach(() => {
     "confirm",
     vi.fn(() => true),
   );
+});
+
+test("inspects an ONNX signature before a sidecar is available", async () => {
+  const user = userEvent.setup();
+  apiMocks.inspectOnnx.mockResolvedValue({
+    ready: false, diagnostic: "Provide metadata to verify deployment.",
+    adapter: null, tasks: ["detection"], available_providers: ["CPUExecutionProvider"],
+    inputs: [{name:"images", type:"tensor(float)", shape:[1,3,64,64]}],
+    outputs: [{name:"boxes", type:"tensor(float)", shape:[1,"N",4]}],
+  });
+  render(<Models models={[]} onModelRegistered={vi.fn()} />);
+  await user.upload(screen.getByLabelText("ONNX model"), new File(["graph"], "reef.onnx"));
+  await user.click(screen.getByRole("button", {name:"Check compatibility"}));
+  expect(await screen.findByText("Provide metadata to verify deployment.")).toBeVisible();
+  expect(screen.getByText(/boxes.*1 × N × 4/)).toBeVisible();
+  expect(apiMocks.registerModel).not.toHaveBeenCalled();
 });
 
 test("keeps direct ONNX registration available", async () => {
@@ -76,6 +94,7 @@ test("keeps direct ONNX registration available", async () => {
 
   await waitFor(() => expect(apiMocks.registerModel).toHaveBeenCalledOnce());
   expect(onModelRegistered).toHaveBeenCalledWith(registered);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("requires trust, reviews labels, then separately confirms conversion", async () => {
@@ -157,4 +176,15 @@ test("shows actionable unsupported-checkpoint errors", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "supports detection checkpoints only",
   );
+});
+
+
+test("shows class-count availability and ordered labels for imported models", () => {
+  const model = { id:"classifier", name:"Posture", task:"classification", countable:false, version:"2.1",
+    format:"reefvision_onnx_v1", classes:{"1":"closed","0":"open"}, provider:"CPUExecutionProvider",
+    model_sha256:"a".repeat(64), metadata_sha256:"b".repeat(64), available_providers:["CPUExecutionProvider"],
+    confidence_threshold:.4,iou_threshold:.5,input_width:224,input_height:224 };
+  render(<Models models={[model]} onModelRegistered={vi.fn()} />);
+  expect(screen.getByText(/Class-count logging unavailable/i)).toBeInTheDocument();
+  expect(screen.getByText("open, closed")).toBeInTheDocument();
 });

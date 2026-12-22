@@ -56,7 +56,36 @@ export interface SessionCreateOptions {
   enableProfiling: boolean;
 }
 
+export interface OnnxInspection {
+  ready: boolean;
+  diagnostic: string;
+  adapter: string | null;
+  tasks: string[];
+  inputs: {name: string; type: string; shape: (number | string | null)[]}[];
+  outputs: OnnxInspection["inputs"];
+  available_providers: string[];
+}
+
 export interface ModelRecord {
+  anatomy?: {
+    schema_id:string;
+    name:string;
+    revision:number;
+    integrity_hash:string;
+    landmarks:{landmark_id:string; name:string; occurrence_index:number}[];
+    skeleton:{source_id:string;target_id:string}[];
+  } | null;
+  deployment?: {
+    id: string;
+    version: string;
+    metadata: {
+      tiling: {profile: string; tile_width?: number; tile_height?: number; overlap?: number};
+      merge: {method: string; iou_threshold?: number};
+    };
+  } | null;
+  countable?: boolean;
+  task?: string;
+  version?: string;
   id: string;
   name: string;
   format: string;
@@ -158,6 +187,12 @@ export interface Capabilities {
   camera_backend: "V4L2" | "Media Foundation / DirectShow" | "unavailable";
   offline_runtime: boolean;
   overlay_capabilities: Record<OverlayName, OverlayCapability>;
+}
+
+export type FieldSwitchMode = "logging_only" | "inference_and_logging";
+
+export interface FieldSwitchPreferences {
+  mode: FieldSwitchMode;
 }
 
 export interface PublicSettings {

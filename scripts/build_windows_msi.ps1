@@ -3,13 +3,20 @@ param(
     [switch]$BackendOnly,
     [Parameter(Mandatory = $true)]
     [string]$WebView2Installer,
-    [string]$BundleRoot = ".artifacts\reefvision-edge-offline-windows-cuda-v0.1"
+    [string]$BundleRoot = ".artifacts\reefvision-edge-offline-windows-cuda-v0.3"
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+
+# Release builds use an isolated Cargo cache and a checkout outside the account profile.
+$remapRoot=$repoRoot
+if (!$env:CARGO_HOME -or $env:CARGO_HOME -match '\\Users\\|\s' -or $remapRoot -match '\\Users\\|\s') {throw 'Use short neutral paths for CARGO_HOME and the build checkout.'}
+if ($env:CARGO_ENCODED_RUSTFLAGS) {throw 'Clear encoded flags before using the release build.'}
+$env:RUSTFLAGS="$env:RUSTFLAGS --remap-path-prefix=$remapRoot=/src --remap-path-prefix=$($remapRoot.Replace('\','/'))=/src --remap-path-prefix=$env:CARGO_HOME=/cargo --remap-path-prefix=$($env:CARGO_HOME.Replace('\','/'))=/cargo --remap-path-prefix=$env:USERPROFILE=/tools -C link-arg=/PDBALTPATH:%_PDB%"
+
 $verifiedCommit = "bdc9d8795961c71cf55af244addd2c18281f2ec8"
 $bundleRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot $BundleRoot))
 $workRoot = Join-Path $repoRoot ".artifacts\windows-msi"
@@ -23,28 +30,7 @@ $converterPython = Join-Path $converterVenv "Scripts\python.exe"
 $converterDist = Join-Path $workRoot "converter"
 $converterWork = Join-Path $workRoot "converter-pyinstaller-build"
 $converterSpec = Join-Path $repoRoot "packaging\windows\reefvision-edge-model-converter.spec"
-$stageRoot = Join-Path $workRoot "stage"
-$wixObjectRoot = Join-Path $workRoot "wix-obj"
-$wixTools = Join-Path $env:LOCALAPPDATA "tauri\WixTools314"
-$wixSource = Join-Path $repoRoot "packaging\windows\wix\main.wxs"
-$wixBackendSource = Join-Path $workRoot "backend-payload.wxs"
-$wixConverterSource = Join-Path $workRoot "converter-payload.wxs"
-$launcherTarget = Join-Path $repoRoot "packaging\windows\launcher\target\release\reefvision-edge-launcher.exe"
-$launcherStage = Join-Path $stageRoot "ReefVision-Edge.exe"
 $expectedWebView2Sha256 = "D3CBE8FEDB104282D745FFF106993EFEAD51AE94F5595A4E75804446A974F9C3"
-$downloadsMsi = Join-Path $env:USERPROFILE "Downloads\ReefVision-Edge-0.1.0-windows-x64.msi"
-
-function Clear-BuildDirectory([string]$Path) {
-    $fullPath = [System.IO.Path]::GetFullPath($Path)
-    $fullWorkRoot = [System.IO.Path]::GetFullPath($workRoot)
-    if (-not $fullPath.StartsWith($fullWorkRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to clear a directory outside the Windows build root: $fullPath"
-    }
-    if (Test-Path -LiteralPath $fullPath) {
-        Remove-Item -LiteralPath $fullPath -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $fullPath -Force | Out-Null
-}
 
 Push-Location $repoRoot
 try {
@@ -79,6 +65,8 @@ try {
         throw "Runtime lock is missing: $runtimeLock"
     }
     $bundleMetadata = Get-Content -Raw -LiteralPath $bundleMetadataPath | ConvertFrom-Json
+    $version = $bundleMetadata.version
+    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Malformed bundle version' }
     $headCommit = (& git rev-parse HEAD).Trim()
     if ($bundleMetadata.commit -ne $headCommit) {
         throw "Offline bundle commit $($bundleMetadata.commit) does not match HEAD $headCommit."
@@ -96,7 +84,7 @@ try {
     & $buildPython -m pip install --disable-pip-version-check --no-index --force-reinstall `
         --find-links (Join-Path $bundleRoot "app") `
         --find-links (Join-Path $bundleRoot "wheels") `
-        "reefvision-edge==0.1.0"
+        "reefvision-edge==$version"
     if ($LASTEXITCODE -ne 0) { throw "Could not install the verified offline application bundle." }
     & $buildPython -m pip install --disable-pip-version-check --no-index `
         --find-links (Join-Path $bundleRoot "wheels") `
@@ -146,7 +134,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Could not install the pinned model converter." }
     & $converterPython -m pip install --disable-pip-version-check --no-index --no-deps `
         --force-reinstall --find-links (Join-Path $bundleRoot "app") `
-        "reefvision-edge==0.1.0"
+        "reefvision-edge==$version"
     if ($LASTEXITCODE -ne 0) { throw "Could not install the converter application code." }
     $previousUltralyticsOffline = $env:ULTRALYTICS_OFFLINE
     try {
@@ -173,77 +161,15 @@ try {
         return
     }
 
-    foreach ($tool in "heat.exe", "candle.exe", "light.exe") {
-        if (-not (Test-Path -LiteralPath (Join-Path $wixTools $tool))) {
-            throw "Required WiX tool is missing: $(Join-Path $wixTools $tool)"
-        }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $WebView2Installer).Hash -ne $expectedWebView2Sha256) {
+        throw "WebView2 installer checksum mismatch."
     }
-    if (-not (Test-Path -LiteralPath $WebView2Installer)) {
-        throw "The supplied offline WebView2 installer is missing: $WebView2Installer"
-    }
-    $webView2Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $WebView2Installer).Hash
-    if ($webView2Sha256 -ne $expectedWebView2Sha256) {
-        throw "WebView2 installer checksum mismatch. Expected $expectedWebView2Sha256, got $webView2Sha256."
-    }
-
-    & cargo build --release --manifest-path (Join-Path $repoRoot "packaging\windows\launcher\Cargo.toml")
+    & cargo build --offline --locked --release --features tauri/custom-protocol --manifest-path (Join-Path $repoRoot "packaging/windows/launcher/Cargo.toml")
     if ($LASTEXITCODE -ne 0) { throw "ReefVision-Edge launcher build failed." }
-    if (-not (Test-Path -LiteralPath $launcherTarget)) {
-        throw "Expected launcher was not produced: $launcherTarget"
-    }
-
-    Clear-BuildDirectory $stageRoot
-    Clear-BuildDirectory $wixObjectRoot
-    New-Item -ItemType Directory -Path (Join-Path $stageRoot "backend") -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $stageRoot "converter") -Force | Out-Null
-    Copy-Item -LiteralPath $launcherTarget -Destination $launcherStage -Force
-    Copy-Item -LiteralPath (Join-Path $backendDist "reefvision-edge-backend") `
-        -Destination (Join-Path $stageRoot "backend") -Recurse -Force
-    Copy-Item -LiteralPath (Join-Path $converterDist "reefvision-edge-model-converter") `
-        -Destination (Join-Path $stageRoot "converter") -Recurse -Force
-    Copy-Item -LiteralPath $converterLicenses `
-        -Destination (Join-Path $stageRoot "converter\converter-licenses") -Recurse -Force
-
-    & (Join-Path $wixTools "heat.exe") dir (Join-Path $stageRoot "backend") `
-        -nologo -gg -sfrag -srd -sreg -platform x64 `
-        -dr BackendDir -cg BackendPayload -var "var.BackendSource" `
-        -out $wixBackendSource
-    if ($LASTEXITCODE -ne 0) { throw "WiX backend harvesting failed." }
-    & (Join-Path $wixTools "heat.exe") dir (Join-Path $stageRoot "converter") `
-        -nologo -gg -sfrag -srd -sreg -platform x64 `
-        -dr ConverterDir -cg ConverterPayload -var "var.ConverterSource" `
-        -out $wixConverterSource
-    if ($LASTEXITCODE -ne 0) { throw "WiX converter harvesting failed." }
-
-    $candleArguments = @(
-        "-nologo",
-        "-arch", "x64",
-        "-dLauncherSource=$launcherStage",
-        "-dBackendSource=$(Join-Path $stageRoot 'backend')",
-        "-dConverterSource=$(Join-Path $stageRoot 'converter')",
-        "-dIconSource=$(Join-Path $repoRoot 'packaging\windows\launcher\icons\icon.ico')",
-        "-dWebView2Installer=$WebView2Installer",
-        "-out", ($wixObjectRoot + [System.IO.Path]::DirectorySeparatorChar),
-        $wixSource,
-        $wixBackendSource,
-        $wixConverterSource
-    )
-    & (Join-Path $wixTools "candle.exe") @candleArguments
-    if ($LASTEXITCODE -ne 0) { throw "WiX source compilation failed." }
-
-    $builtMsi = Join-Path $workRoot "ReefVision-Edge-0.1.0-windows-x64.msi"
-    & (Join-Path $wixTools "light.exe") -nologo -sice:ICE38 -sice:ICE61 -sice:ICE64 -sice:ICE91 `
-        -out $builtMsi `
-        (Join-Path $wixObjectRoot "main.wixobj") `
-        (Join-Path $wixObjectRoot "backend-payload.wixobj") `
-        (Join-Path $wixObjectRoot "converter-payload.wixobj")
-    if ($LASTEXITCODE -ne 0) { throw "WiX MSI linking failed." }
-    if (-not (Test-Path -LiteralPath $builtMsi)) {
-        throw "Expected MSI was not produced: $builtMsi"
-    }
-
-    Copy-Item -LiteralPath $builtMsi -Destination $downloadsMsi -Force
-    Write-Host "Windows MSI: $downloadsMsi"
+    $licenseTarget = Join-Path $converterDist "converter-licenses"
+    [IO.Directory]::CreateDirectory($licenseTarget) | Out-Null
+    Get-ChildItem -LiteralPath $converterLicenses | Copy-Item -Destination $licenseTarget -Force -Recurse
+    & (Join-Path $PSScriptRoot "link_windows_msi.ps1") -Backend $backendDist -Converter $converterDist -WebView2Installer $WebView2Installer -Output $workRoot
 }
 finally {
     Pop-Location

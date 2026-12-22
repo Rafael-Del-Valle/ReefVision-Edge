@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     bind_port: int = Field(default=8765, ge=1, le=65535)
     auth_username: str | None = None
     auth_password: str | None = None
+    tls_cert: Path | None = None
+    tls_key: Path | None = None
     max_model_upload_bytes: int = Field(default=512 * 1024 * 1024, ge=1)
     max_video_upload_bytes: int = Field(default=256 * 1024 * 1024 * 1024, ge=1)
     max_model_config_bytes: int = Field(default=4 * 1024 * 1024, ge=1)

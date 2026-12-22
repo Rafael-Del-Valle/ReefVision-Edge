@@ -1,0 +1,29 @@
+.service-warning {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: #462d10;
+  color: #fff1d8;
+  padding: 0.55rem 1rem;
+  text-align: center;
+}
+.desktop-actions {
+  position: fixed;
+  right: 1rem;
+  bottom: 0.3rem;
+  z-index: 4;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--rv-border);
+  border-radius: 0.4rem;
+  background: var(--rv-panel);
+  color: var(--rv-muted);
+  font-size: 0.8rem;
+}
+.desktop-actions summary {
+  cursor: pointer;
+}
+.desktop-actions button {
+  display: block;
+  width: 100%;
+  margin: 0.5rem 0;
+}

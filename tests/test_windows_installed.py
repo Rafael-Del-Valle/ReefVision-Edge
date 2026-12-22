@@ -44,7 +44,7 @@ def test_installed_app_is_independent_and_complete() -> None:
     values = _installed_app_values()
     local_app_data = Path(os.environ["LOCALAPPDATA"])
     install_dir = local_app_data / "Programs" / "ReefVision-Edge"
-    data_dir = local_app_data / "ReefVision-Edge"
+    data_dir = local_app_data / "ReefVision-Edge-0.2"
     start_menu = (
         Path(os.environ["APPDATA"])
         / "Microsoft"
@@ -55,7 +55,7 @@ def test_installed_app_is_independent_and_complete() -> None:
         / "ReefVision-Edge.lnk"
     )
 
-    assert values["DisplayVersion"] == "0.1.0"
+    assert values["DisplayVersion"] == "1.1.8"
     assert values["Publisher"] == "ReefVision"
     assert Path(str(values["InstallLocation"])).resolve() == install_dir.resolve()
     assert install_dir.joinpath("ReefVision-Edge.exe").is_file()

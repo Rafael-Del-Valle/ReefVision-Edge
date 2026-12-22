@@ -7,8 +7,12 @@ from pathlib import Path
 
 import pytest
 
-MSI = Path.home() / "Downloads" / "ReefVision-Edge-0.1.0-windows-x64.msi"
-EDGE_UPGRADE_CODE = "{C2F68AF2-90BF-4CD5-982C-42987B44F5E0}"
+DEFAULT_MSI = (
+    Path(__file__).resolve().parents[1]
+    / ".artifacts/windows-msi/ReefVision-Edge-1.1.8-windows-x64.msi"
+)
+MSI = Path(os.environ.get("REEFVISION_EDGE_TEST_MSI", DEFAULT_MSI))
+EDGE_UPGRADE_CODE = "{365D1213-7C29-4AE3-B665-3B398BA5F035}"
 REEFVISION_UPGRADE_CODE = "{5EDA8EE0-2A5D-5B08-A8DF-9BECFC3A4351}"
 
 pytestmark = pytest.mark.skipif(
@@ -79,7 +83,7 @@ def test_msi_has_distinct_per_user_product_and_start_shortcut() -> None:
     tables = _msi_tables()
 
     assert tables["productName"] == "ReefVision-Edge"
-    assert tables["productVersion"] == "0.1.0"
+    assert tables["productVersion"] == "1.1.8"
     assert tables["manufacturer"] == "ReefVision"
     assert tables["upgradeCode"] == EDGE_UPGRADE_CODE
     assert tables["upgradeCode"] != REEFVISION_UPGRADE_CODE

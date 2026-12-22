@@ -1,0 +1,6 @@
+# Install the qualified torch CPU wheel separately using the operator guide.
+torch==2.15.0
+numpy==2.5.5
+onnx==1.23.2
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95

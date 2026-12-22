@@ -1,0 +1,50 @@
+ReefVision Edge 1.1.8 Research Preview
+Rafael Del Valle · AGPL-3.0-only for the application
+https://github.com/Rafael-Del-Valle/ReefVision-Edge
+
+Installing requests independent downloads from Python.org, Python Package Index and the PyTorch download service. The installer checks pinned SHA-256 values before using files. No driver or system prerequisite is silently installed. Use only if you accept the applicable vendor licenses. A CPU-only option is available. The project does not license third-party software under AGPL. Retain upstream copyright, licenses and attribution. Use the accompanying source package for this application.
+
+CPU and GPU profiles acquire their own private environments. External OpenCV wheels contain LGPL FFmpeg video plugins.  Do not redistribute the installed directory, package cache or offline media. Local installation rights do not imply redistribution rights.
+
+CPython 3.12
+https://docs.python.org/3.12/license.html
+OpenCV
+https://github.com/opencv/opencv-python#licensing
+FFmpeg
+https://ffmpeg.org/legal.html
+PyTorch
+https://pytorch.org/get-started/locally/
+Optional NVIDIA runtime agreements
+https://docs.nvidia.com/cuda/archive/13.4.3/eula/index.html
+https://docs.nvidia.com/deeplearning/cudnn/backend/v9.28.1/reference/eula.html
+
+Windows 11 supplies the UCRT. Obtain Microsoft Visual C++ v14 x64 and Evergreen WebView2 directly from Microsoft. When enabled, Microsoft Defender SmartScreen can collect and send information to Microsoft. Read https://aka.ms/privacy and https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper#smartscreen
+
+WebView2 SDK loader notice
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors 
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

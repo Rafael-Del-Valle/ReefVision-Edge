@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from reefvision_edge.acquisition_sources import StreamCamera
 from reefvision_edge.compute import ComputeChoice, sample_process_vram_mb
 from reefvision_edge.db import Database
 from reefvision_edge.domain import (
@@ -139,9 +140,7 @@ class SessionRunner:
             event = threading.Event()
             self._cancel[session_id] = event
             try:
-                self._futures[session_id] = self._executor.submit(
-                    self.run, session_id, event
-                )
+                self._futures[session_id] = self._executor.submit(self.run, session_id, event)
             except Exception:
                 with self.database.connect() as connection:
                     connection.execute(
@@ -174,9 +173,7 @@ class SessionRunner:
         _, pending = wait(futures, timeout=timeout) if futures else (set(), set())
         self._executor.shutdown(wait=not pending, cancel_futures=True)
 
-    def run(
-        self, session_id: str, cancel_event: threading.Event | None = None
-    ) -> None:
+    def run(self, session_id: str, cancel_event: threading.Event | None = None) -> None:
         canceled = cancel_event or threading.Event()
         started = time.perf_counter()
         processed = 0
@@ -203,13 +200,9 @@ class SessionRunner:
                         (session_id,),
                     )
             elif record.status != "running":
-                raise RuntimeError(
-                    f"Session {session_id} cannot run from {record.status}."
-                )
+                raise RuntimeError(f"Session {session_id} cannot run from {record.status}.")
             model = self.model_registry.get(record.model_id)
-            detector = self.detector_factory(
-                model, record.compute_device, record.enable_profiling
-            )
+            detector = self.detector_factory(model, record.compute_device, record.enable_profiling)
             detector.inference_profile = record.inference_profile
             with self.database.connect() as connection:
                 connection.execute(
@@ -238,7 +231,7 @@ class SessionRunner:
                     self.database.path.parent / "recordings" / f"{session_id}.mp4",
                     fps=recording_fps,
                 )
-            camera: V4L2CameraSource | WindowsCameraSource | None = None
+            camera: V4L2CameraSource | WindowsCameraSource | StreamCamera | None = None
             if source_record["kind"] == "video":
                 if not source_path.exists():
                     raise SourceError(f"Source media {source_path.name} is unavailable.")
@@ -307,8 +300,8 @@ class SessionRunner:
                             """
                             INSERT INTO detections (
                                 id, frame_id, class_id, class_name, score,
-                                x_min, y_min, x_max, y_max
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                x_min, y_min, x_max, y_max, oriented_corners
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             [
                                 (
@@ -318,6 +311,8 @@ class SessionRunner:
                                     detection.class_name,
                                     detection.score,
                                     *detection.box,
+                                    json.dumps(detection.oriented_corners)
+                                    if detection.oriented_corners else None,
                                 )
                                 for detection in result.detections
                             ],
@@ -400,9 +395,7 @@ class SessionRunner:
                 monitor_writer.close()
             self._fail_safely(session_id, message)
 
-    def _persist_terminal_percentiles(
-        self, session_id: str, latencies: deque[float]
-    ) -> None:
+    def _persist_terminal_percentiles(self, session_id: str, latencies: deque[float]) -> None:
         window = list(latencies)
         if not window:
             return

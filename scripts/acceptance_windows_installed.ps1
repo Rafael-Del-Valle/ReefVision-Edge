@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$BaseUrl = "http://127.0.0.1:8765"
+    [string]$BaseUrl
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,11 +27,16 @@ if (Test-Path -LiteralPath $acceptanceRoot) {
 }
 New-Item -ItemType Directory -Path $acceptanceRoot -Force | Out-Null
 
+if (!$BaseUrl) {
+    $port = [int](Get-Content -Raw -LiteralPath (Join-Path $env:LOCALAPPDATA 'ReefVision-Edge-0.2/desktop.port'))
+    if ($port -lt 1 -or $port -gt 65535) {throw 'Invalid desktop port'}
+    $BaseUrl = "http://127.0.0.1:$port"
+}
 $health = Invoke-RestMethod -Uri "$BaseUrl/api/health" -TimeoutSec 5
 Assert-That ($health.product -eq "ReefVision-Edge") "Installed service returned the wrong product."
-Assert-That ($health.version -eq "0.1.0") "Installed service returned the wrong version."
+Assert-That ($health.version -eq "1.0.0") "Installed service returned the wrong version."
 
-$listener = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction Stop
+$listener = Get-NetTCPConnection -LocalPort ([uri]$BaseUrl).Port -State Listen -ErrorAction Stop
 Assert-That ($listener.LocalAddress -eq "127.0.0.1") "Installed service is not bound exclusively to IPv4 loopback."
 $backendProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
 Assert-That ($null -ne $backendProcess) "Could not resolve the installed backend process."
@@ -141,7 +146,7 @@ $result = [ordered]@{
     version = $health.version
     service_executable = $backendProcess.ExecutablePath
     bind_address = $listener.LocalAddress
-    data_directory = Join-Path $env:LOCALAPPDATA "ReefVision-Edge"
+    data_directory = Join-Path $env:LOCALAPPDATA "ReefVision-Edge-0.2"
     model_id = $model.id
     model_sha256 = $model.model_sha256
     source_id = $source.id
